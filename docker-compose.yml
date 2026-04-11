@@ -1,0 +1,81 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: de-agent-ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: [ "CMD", "ollama", "list" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: de-agent-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: >
+      sh -c "ollama pull nomic-embed-text && echo 'Models ready'"
+    restart: "no"
+
+  graphrag:
+    build:
+      context: ./graphrag-service
+      dockerfile: Dockerfile
+    container_name: de-agent-graphrag
+    depends_on:
+      ollama:
+        condition: service_healthy
+      ollama-init:
+        condition: service_completed_successfully
+    volumes:
+      - ${REPO_PATH:-/root/repositorios/dados-one-assistant/app}:/repo:ro
+      - ./.de-agent:/data
+      - ./graph-ui:/app/ui:ro
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - EMBED_MODEL=nomic-embed-text
+      - CLASSIFIER_MODEL=qwen2.5:7b
+      - ENABLE_BUSINESS_CLASSIFIER=true
+      - CLASSIFIER_TIMEOUT_SECONDS=180
+      - CLASSIFIER_MAX_PARALLEL=1
+      - EMBED_TIMEOUT_SECONDS=30
+      - EMBED_MAX_PARALLEL=50
+      - EMBED_BATCH_SIZE=100
+      - REPO_PATH=/repo
+      - DATA_PATH=/data
+      - PYTHONUNBUFFERED=1
+    ports:
+      - "8002:8000"
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+  mcp:
+    build:
+      context: ./mcp-server
+      dockerfile: Dockerfile
+    container_name: de-agent-mcp
+    depends_on:
+      graphrag:
+        condition: service_healthy
+    environment:
+      - GRAPHRAG_HOST=http://graphrag:8002
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
