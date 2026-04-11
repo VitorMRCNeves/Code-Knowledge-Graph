@@ -76,18 +76,6 @@ async def list_tools() -> list[types.Tool]:
             },
         ),
         types.Tool(
-            name="find_similar_dags",
-            description="Busca DAGs semanticamente parecidas com uma descricao.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "description": {"type": "string"},
-                    "n_results": {"type": "integer", "default": 3},
-                },
-                "required": ["description"],
-            },
-        ),
-        types.Tool(
             name="list_dags",
             description="Lista DAGs indexadas.",
             inputSchema={"type": "object", "properties": {}, "required": []},
@@ -141,32 +129,54 @@ async def call_tool(name: str, arguments: dict) -> list[types.TextContent]:
             return [types.TextContent(type="text", text=_format_context(result))]
 
         if name == "get_impact_analysis":
-            result = graphrag("POST", "/impact", json={"file_path": arguments["file_path"]})
+            result = graphrag(
+                "POST", "/impact", json={"file_path": arguments["file_path"]}
+            )
             return [types.TextContent(type="text", text=_format_impact(result))]
 
         if name == "find_similar_dags":
             result = graphrag(
                 "POST",
                 "/similar-dags",
-                json={"query": arguments["description"], "n_results": arguments.get("n_results", 3)},
+                json={
+                    "query": arguments["description"],
+                    "n_results": arguments.get("n_results", 3),
+                },
             )
             return [types.TextContent(type="text", text=_format_search(result))]
 
         if name == "list_dags":
             result = graphrag("GET", "/dags")
-            return [types.TextContent(type="text", text=_format_symbol_list("DAGs", result.get("dags", [])))]
+            return [
+                types.TextContent(
+                    type="text",
+                    text=_format_symbol_list("DAGs", result.get("dags", [])),
+                )
+            ]
 
         if name == "list_classes":
             result = graphrag("GET", "/classes")
-            return [types.TextContent(type="text", text=_format_symbol_list("Classes", result.get("classes", [])))]
+            return [
+                types.TextContent(
+                    type="text",
+                    text=_format_symbol_list("Classes", result.get("classes", [])),
+                )
+            ]
 
         if name == "get_graph_stats":
             result = graphrag("GET", "/stats")
             return [types.TextContent(type="text", text=json.dumps(result, indent=2))]
 
         if name == "reindex":
-            result = graphrag("POST", "/reindex", json={"force": arguments.get("force", False)})
-            return [types.TextContent(type="text", text=f"Reindex complete.\n{json.dumps(result, indent=2)}")]
+            result = graphrag(
+                "POST", "/reindex", json={"force": arguments.get("force", False)}
+            )
+            return [
+                types.TextContent(
+                    type="text",
+                    text=f"Reindex complete.\n{json.dumps(result, indent=2)}",
+                )
+            ]
 
         return [types.TextContent(type="text", text=f"Unknown tool: {name}")]
     except httpx.HTTPError as exc:
@@ -185,7 +195,9 @@ def _format_search(result: dict) -> str:
             f"{metadata.get('qualified_name') or metadata.get('name', '?')} "
             f"(score: {item.get('score', 0):.2f})"
         )
-        lines.append(f"    File: {metadata.get('file_path', '?')}:{metadata.get('lineno', '?')}")
+        lines.append(
+            f"    File: {metadata.get('file_path', '?')}:{metadata.get('lineno', '?')}"
+        )
         if metadata.get("business_area"):
             lines.append(f"    Business area: {metadata.get('business_area')}")
         if metadata.get("business_summary"):
@@ -213,19 +225,25 @@ def _format_context(result: dict) -> str:
         if callers:
             lines.append(f"Callers ({len(callers)}):")
             for caller in callers[:10]:
-                lines.append(f"  - {caller.get('qualified_name') or caller.get('name')} [{caller.get('node_type')}]")
+                lines.append(
+                    f"  - {caller.get('qualified_name') or caller.get('name')} [{caller.get('node_type')}]"
+                )
 
         callees = item.get("callees", [])
         if callees:
             lines.append(f"Callees ({len(callees)}):")
             for callee in callees[:10]:
-                lines.append(f"  - {callee.get('qualified_name') or callee.get('name')} [{callee.get('node_type')}]")
+                lines.append(
+                    f"  - {callee.get('qualified_name') or callee.get('name')} [{callee.get('node_type')}]"
+                )
 
         structure = item.get("structure", [])
         if structure:
             lines.append(f"Structure ({len(structure)}):")
             for neighbor in structure[:10]:
-                lines.append(f"  - {neighbor.get('qualified_name') or neighbor.get('name')} [{neighbor.get('node_type')}]")
+                lines.append(
+                    f"  - {neighbor.get('qualified_name') or neighbor.get('name')} [{neighbor.get('node_type')}]"
+                )
         lines.append("")
     return "\n".join(lines).strip() or "No context found."
 
@@ -240,7 +258,9 @@ def _format_impact(result: dict) -> str:
     if symbols:
         lines.append(f"Defined symbols ({len(symbols)}):")
         for symbol in symbols[:20]:
-            lines.append(f"  - {symbol.get('qualified_name') or symbol.get('name')} [{symbol.get('node_type')}]")
+            lines.append(
+                f"  - {symbol.get('qualified_name') or symbol.get('name')} [{symbol.get('node_type')}]"
+            )
         lines.append("")
 
     affected_dags = result.get("affected_dags", [])
@@ -254,7 +274,9 @@ def _format_impact(result: dict) -> str:
     if affected_symbols:
         lines.append(f"Affected symbols ({len(affected_symbols)}):")
         for symbol in affected_symbols[:20]:
-            lines.append(f"  - {symbol.get('qualified_name') or symbol.get('name')} [{symbol.get('node_type')}]")
+            lines.append(
+                f"  - {symbol.get('qualified_name') or symbol.get('name')} [{symbol.get('node_type')}]"
+            )
 
     return "\n".join(lines).strip()
 

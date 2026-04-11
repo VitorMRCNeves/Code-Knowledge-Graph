@@ -1,193 +1,302 @@
-# de-agent — GraphRAG para Engenharia de Dados
+# Code Knowledge Graph — AI-Powered Codebase Intelligence
 
-Assistente de contexto para repositórios Airflow. Parseia seu repo via AST, constrói um grafo de dependências, e expõe ferramentas via MCP para o Cursor usar automaticamente enquanto você trabalha.
-
-## Como funciona
-
-```
-Cursor Agent
-    ↓ MCP protocol (stdio)
-de-agent MCP Server (porta 8001)
-    ↓ HTTP
-GraphRAG Service (porta 8000)
-    ├── AST Parser     → grafo de dependências real
-    ├── networkx       → callers / callees / impact
-    ├── chromadb       → busca semântica local
-    └── Ollama         → embeddings + classificação de contexto de negócio
-
-Volume .de-agent/     → grafo + embeddings persistidos
-Git diff              → reindexação só do que mudou
-```
-
-**Custo de LLM externo: zero.** Embeddings rodando localmente via Ollama.  
-**Primeiro boot:** indexa tudo uma vez.  
-**Boots seguintes:** só reindexam arquivos que mudaram desde o último commit.
-
-Agora o índice inclui:
-- módulos Python como contexto macro do arquivo
-- classes e métodos como nós próprios do grafo
-- código-fonte real embeddado junto com docstring, decorators e imports
-- filtros para reduzir ruído de testes unitários e chamadas triviais como `dict.get()`
-- classificação de contexto de negócio via Ollama (`ENABLE_BUSINESS_CLASSIFIER=true`)
-
-Parâmetros úteis de tuning no `docker-compose.yml`:
-- `CLASSIFIER_TIMEOUT_SECONDS`: tempo máximo por classificação semântica
-- `CLASSIFIER_MAX_PARALLEL`: paralelismo do classificador de negócio
-- `EMBED_TIMEOUT_SECONDS`: timeout por embedding
-- `EMBED_MAX_PARALLEL`: paralelismo de embeddings
-- `EMBED_BATCH_SIZE`: tamanho do lote de embeddings
+> Parse any Python repository into a live knowledge graph. Expose structural context, semantic search, and impact analysis as MCP tools for AI agents (Cursor, Claude Code) — with **zero external LLM cost**.
 
 ---
 
-## Instalação
+## What it does
 
-### 1. Pré-requisitos
+Most AI coding agents work blind — they read files on demand but have no structural understanding of the codebase. This project gives them a memory:
 
-- Docker + Docker Compose
-- Cursor IDE
+- **Parses** every Python file via AST into modules, classes, functions, and methods
+- **Builds** a directed dependency graph (who calls whom, what inherits what, what belongs where)
+- **Embeds** every symbol with a local embedding model running on Ollama
+- **Exposes** the graph as MCP tools that AI agents call automatically while you work
+- **Visualizes** the full graph in an interactive D3.js force-directed UI
 
-### 2. Clonar o de-agent no seu repo
+When you ask Cursor or Claude Code *"what breaks if I change this file?"*, the agent calls `get_impact_analysis` and gets a structured answer in milliseconds — no file reading, no guessing.
 
-```bash
-# Na raiz do seu repositório Airflow
-git clone https://github.com/seu-usuario/de-agent .de-agent-tool
-cd .de-agent-tool
+---
+
+## Architecture
+
+```
+Your Python Repository (read-only mount)
+           │
+           ▼
+┌──────────────────────────────────────────┐
+│          graphrag-service  :8002          │
+│                                          │
+│  GitDiffWatcher → incremental indexing   │
+│  ASTParser      → modules/classes/fns    │
+│  DependencyGraph (NetworkX DiGraph)      │
+│  EmbeddingStore (ChromaDB)               │
+│  FastAPI REST API                        │
+└──────┬───────────────────┬───────────────┘
+       │ embeddings        │ HTTP
+       ▼                   ▼
+┌─────────────┐   ┌─────────────────────┐
+│   Ollama    │   │    mcp-server :8001  │
+│ nomic-embed │   │  MCP over stdio      │
+│   :11434    │   │  (Cursor / Claude)   │
+└─────────────┘   └─────────────────────┘
 ```
 
-Ou simplesmente copie a pasta `de-agent/` para onde preferir.
+**4 Docker services** — start with a single `docker compose up`.
 
-### 3. Subir os serviços
+---
+
+## Stack
+
+| Layer | Technology |
+|---|---|
+| Code parsing | Python `ast` stdlib (zero dependencies) |
+| Graph engine | NetworkX — directed graph, persisted as JSON |
+| Semantic search | ChromaDB (cosine similarity) + Ollama `nomic-embed-text` |
+| REST API | FastAPI + Uvicorn |
+| AI agent integration | MCP (Model Context Protocol) over stdio |
+| Graph UI | D3.js v7 — force-directed, interactive |
+| Containerization | Docker + Docker Compose |
+| Local LLMs | Ollama (`nomic-embed-text`, optional `qwen2.5:7b`) |
+
+---
+
+## Key Features
+
+### Structural Knowledge Graph
+
+Each Python file becomes a set of typed nodes connected by typed edges:
+
+**Node types:** `module` · `class` · `function` · `method`
+
+**Edge types:**
+
+| Edge | Meaning |
+|---|---|
+| `contains` | module → class |
+| `defines` | module/class → function/method |
+| `inherits` | class → base class |
+| `calls` | function/method → function/method/class |
+
+### Incremental Indexing via Git
+
+The watcher stores the last indexed commit hash. On each startup, it runs `git diff --name-status` and only re-processes files that were added, modified, deleted, or renamed. First boot indexes everything; subsequent boots are nearly instant.
+
+### Impact Analysis
+
+Given a file path, the engine traverses the call graph (depth 5) to find every symbol downstream — classifying whether DAGs, pipelines, or business-critical functions are at risk. Returns `risk_level: high | medium | low`.
+
+### MCP Tools for AI Agents
+
+| Tool | What it does |
+|---|---|
+| `search_codebase` | Semantic search across modules, classes, functions, methods |
+| `get_function_context` | Full context for a symbol: callers, callees, structural neighbors |
+| `get_impact_analysis` | What breaks if this file changes |
+| `find_similar_dags` | Find similar Airflow DAGs (semantic search filtered to DAGs) |
+| `list_dags` | All indexed DAGs |
+| `list_classes` | All indexed classes |
+| `get_graph_stats` | Repository index overview |
+| `reindex` | Force re-indexing |
+
+### Graph Explorer UI
+
+Served at `http://localhost:8002/ui` — an interactive force-directed graph with:
+- Color-coded node types (module, class, function, method, DAG, task)
+- Click to inspect any node's source code and metadata
+- Edge type filtering
+- Search to highlight specific symbols
+
+---
+
+## Getting Started
+
+### Prerequisites
+
+- Docker + Docker Compose
+- Git
+- Cursor IDE or Claude Code (for MCP integration)
+
+### 1. Clone
 
 ```bash
-# Aponte para o seu repositório (padrão: /root/repositorios/airflow-dados/dags)
-export REPO_PATH=/caminho/para/seu/repo
+git clone https://github.com/VitorNeves/Code-Knowledge-Graph
+cd Code-Knowledge-Graph
+```
 
-# Verificar configuração antes de subir
-./diagnose.sh
+### 2. Configure
 
+Create a `.env` file at the project root:
+
+```env
+REPO_PATH=/absolute/path/to/your/python/repository
+```
+
+The target repository must:
+- Exist and be accessible on your machine
+- Contain `.py` files
+- Ideally be a git repository (incremental indexing requires git)
+
+### 3. Start
+
+```bash
 docker compose up -d
 ```
 
-**Importante:** O `REPO_PATH` deve apontar para um diretório que:
-- Existe e é acessível
-- Contém arquivos Python (`.py`)
-- Preferencialmente é um repositório git (mas funciona sem git também)
-
-Na primeira vez, o Ollama vai baixar os modelos `nomic-embed-text` e `qwen2.5:7b` e indexar seu repositório completo. Acompanhe com:
+On first boot, Ollama downloads `nomic-embed-text` and the service indexes your entire repository. Follow the progress:
 
 ```bash
 docker compose logs -f graphrag
 ```
 
-Se o serviço ficar "parado" sem processar arquivos, verifique:
-1. Se o `REPO_PATH` está correto: `echo $REPO_PATH`
-2. Se o diretório existe e tem arquivos Python
-3. Os logs detalhados: `docker compose logs graphrag`
+You'll see output like:
+```
+Changes detected: added=142 modified=0 deleted=0
+Indexed 142 files
+Graph stats: {'modules': 142, 'classes': 67, 'functions': 891, 'methods': 1203, 'edges': 4210}
+```
 
-### 4. Conectar ao Cursor
+### 4. Connect to Cursor
 
-Adicione ao seu `~/.cursor/mcp.json` (ou `Settings > MCP > Add Server`):
+Add to `~/.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "de-agent": {
       "command": "docker",
-      "args": [
-        "exec", "-i", "de-agent-mcp",
-        "python", "server.py"
-      ]
+      "args": ["exec", "-i", "de-agent-mcp", "python", "server.py"]
     }
   }
 }
 ```
 
-Reinicie o Cursor. As ferramentas aparecem automaticamente no agente.
+Restart Cursor. The tools appear automatically in the agent.
 
----
+### 5. Connect to Claude Code
 
-## Ferramentas disponíveis no Cursor
+Add to your Claude Code MCP config:
 
-O agente do Cursor vai chamar essas ferramentas automaticamente conforme o contexto:
-
-| Ferramenta | O que faz |
-|---|---|
-| `search_codebase` | Busca semântica em módulos, classes, funções e métodos |
-| `get_function_context` | Contexto estrutural e de chamadas de um símbolo |
-| `get_impact_analysis` | O que quebra se esse arquivo mudar |
-| `find_similar_dags` | DAGs existentes similares (para usar como exemplo) |
-| `list_dags` | Lista todas as DAGs do repo |
-| `list_classes` | Lista classes indexadas |
-| `get_graph_stats` | Visão geral do repositório indexado |
-| `reindex` | Força reindexação após mudanças |
-
-### Exemplos de uso no Cursor
-
-```
-"Cria uma nova DAG de ingestão para a tabela pedidos seguindo os padrões do repo"
-→ Cursor chama find_similar_dags + search_codebase automaticamente
-
-"O que acontece se eu refatorar transforms/calcular_margem.py?"
-→ Cursor chama get_impact_analysis
-
-"Escreve testes para a função processar_vendas"
-→ Cursor chama get_function_context + search_codebase para encontrar testes similares
+```json
+{
+  "mcpServers": {
+    "de-agent": {
+      "command": "docker",
+      "args": ["exec", "-i", "de-agent-mcp", "python", "server.py"]
+    }
+  }
+}
 ```
 
 ---
 
-## API REST (inspeção manual)
+## REST API
 
-O GraphRAG também expõe uma API REST em `http://localhost:8000`:
+The GraphRAG service also exposes a REST API at `http://localhost:8002`:
 
 ```bash
-# Status e stats do repo indexado
-curl http://localhost:8000/health
+# Health + index stats
+curl http://localhost:8002/health
 
-# Busca semântica
-curl -X POST http://localhost:8000/search \
+# Semantic search
+curl -X POST http://localhost:8002/search \
   -H "Content-Type: application/json" \
-  -d '{"query": "conexão com banco de dados", "n_results": 3}'
+  -d '{"query": "database connection handler", "n_results": 5}'
 
-# Análise de impacto
-curl -X POST http://localhost:8000/impact \
+# Impact analysis
+curl -X POST http://localhost:8002/impact \
   -H "Content-Type: application/json" \
-  -d '{"file_path": "transforms/vendas.py"}'
+  -d '{"file_path": "transforms/sales.py"}'
 
-# Contexto de um símbolo (função, método ou classe)
-curl -X POST http://localhost:8000/function-context \
+# Symbol context (callers + callees)
+curl -X POST http://localhost:8002/function-context \
   -H "Content-Type: application/json" \
-  -d '{"symbol_name": "calcular_margem"}'
+  -d '{"symbol_name": "calculate_margin"}'
 
-# Listar todas as DAGs
-curl http://localhost:8000/dags
+# List all DAGs
+curl http://localhost:8002/dags
 
-# Listar classes indexadas
-curl http://localhost:8000/classes
+# List all classes
+curl http://localhost:8002/classes
 
-# Forçar reindexação completa
-curl -X POST http://localhost:8000/reindex \
+# Force full reindex
+curl -X POST http://localhost:8002/reindex \
   -H "Content-Type: application/json" \
   -d '{"force": true}'
+
+# Graph visualization data
+curl http://localhost:8002/nodes
 ```
 
 ---
 
-## Volume e persistência
+## Tuning
 
-O diretório `.de-agent/` é criado automaticamente na raiz do projeto (ou onde o compose for executado). Estrutura:
+Configure in `docker-compose.yml` under the `graphrag` service environment:
+
+| Variable | Default | Description |
+|---|---|---|
+| `EMBED_MODEL` | `nomic-embed-text` | Ollama embedding model |
+| `EMBED_BATCH_SIZE` | `100` | Symbols per embedding batch |
+| `EMBED_MAX_PARALLEL` | `50` | Concurrent embedding requests |
+| `EMBED_TIMEOUT_SECONDS` | `30` | Timeout per embedding request |
+| `ENABLE_BUSINESS_CLASSIFIER` | `true` | Enable LLM-based business context classification |
+| `CLASSIFIER_MODEL` | `qwen2.5:7b` | Ollama model for business classification |
+| `CLASSIFIER_MAX_PARALLEL` | `1` | Concurrent classifier requests |
+| `CLASSIFIER_TIMEOUT_SECONDS` | `180` | Timeout per classification |
+
+---
+
+## Project Structure
+
+```
+.
+├── docker-compose.yml
+├── graph-ui/
+│   └── index.html                  # D3.js force-directed graph explorer
+├── graphrag-service/
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── main.py                     # FastAPI app + indexing orchestration
+│   ├── ast_parser/
+│   │   └── parser.py               # Python AST → typed node tree
+│   ├── graph/
+│   │   └── builder.py              # NetworkX DiGraph + query methods
+│   ├── embeddings/
+│   │   └── store.py                # ChromaDB + Ollama embeddings
+│   └── watcher/
+│       └── git_watcher.py          # git diff → incremental file list
+└── mcp-server/
+    ├── Dockerfile
+    ├── requirements.txt
+    └── server.py                   # MCP server with 7 tools
+```
+
+---
+
+## How the MCP integration works
+
+The MCP server container runs `sleep infinity` by default. When an AI agent needs it, the Docker CLI is used to exec into the container and run `server.py` via stdio — the correct architecture for MCP over stdio, which avoids network overhead and keeps the tool invocation stateless.
+
+The agent never touches your files directly. It calls a tool → the MCP server proxies to the REST API → the graph returns structured data.
+
+---
+
+## Persistence
+
+The `.de-agent/` directory is created at the project root and persists between restarts:
 
 ```
 .de-agent/
 ├── graph/
-│   └── graph.json          # grafo de dependências (networkx)
+│   └── graph.json          # NetworkX graph serialized via node_link_data
 ├── embeddings/
-│   └── chroma/             # vetores persistidos (chromadb)
+│   └── chroma/             # ChromaDB vector store
 └── state/
-    └── last_commit.json    # hash do último commit indexado
+    └── last_commit.json    # Last indexed git commit hash
 ```
 
-Adicione ao seu `.gitignore`:
+Add to your `.gitignore`:
 
 ```
 .de-agent/
@@ -195,58 +304,24 @@ Adicione ao seu `.gitignore`:
 
 ---
 
-## Reindexação
+## Usage examples with AI agents
 
-A reindexação é automática a cada `docker compose up` — só processa arquivos novos ou modificados desde o último commit.
-
-Para forçar uma reindexação completa:
-
-```bash
-docker compose exec graphrag curl -X POST http://localhost:8000/reindex \
-  -H "Content-Type: application/json" -d '{"force": true}'
 ```
+"Create a new ingestion DAG for the orders table following repo patterns"
+→ Agent calls find_similar_dags + search_codebase automatically
 
-### Sobre as requisições ao Ollama
+"What happens if I refactor transforms/calculate_margin.py?"
+→ Agent calls get_impact_analysis → returns risk_level + affected DAGs/symbols
 
-**É normal ver muitas requisições ao Ollama durante a indexação inicial!**
+"Write tests for the process_sales function"
+→ Agent calls get_function_context + search_codebase to find similar tests
 
-O sistema processa embeddings em **batches paralelos**:
-- **Batch size**: 10 funções por vez
-- **Paralelismo**: até 5 requisições simultâneas por batch
-- **Progresso**: logs mostram o progresso (ex: "Processing batch 3/10...")
-
-**Primeira indexação:**
-- Se você tem 100 funções no repositório, serão ~20 batches
-- Cada função gera uma requisição HTTP ao Ollama para criar seu embedding
-- Isso é necessário apenas uma vez — embeddings são persistidos no ChromaDB
-
-**Indexações subsequentes:**
-- Apenas arquivos modificados são re-embeddados
-- Muito mais rápido (só o que mudou)
-
-**Otimizações implementadas:**
-- ✅ Processamento paralelo (5 requisições simultâneas)
-- ✅ Batching inteligente (10 por vez)
-- ✅ Logs de progresso detalhados
-- ✅ Persistência local (não precisa re-embeddear tudo sempre)
+"Show me all classes related to data transformation"
+→ Agent calls search_codebase with node_types: ["class"]
+```
 
 ---
 
-## Estrutura do projeto
+## License
 
-```
-de-agent/
-├── docker-compose.yml
-├── graphrag-service/
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   ├── main.py                  # FastAPI + orquestração
-│   ├── ast_parser/parser.py     # Extração AST de módulos, classes, funções e DAGs
-│   ├── graph/builder.py         # Grafo networkx tipado + queries
-│   ├── embeddings/store.py      # chromadb + Ollama + contexto de negócio
-│   └── watcher/git_watcher.py   # Detecção de mudanças via git diff
-└── mcp-server/
-    ├── Dockerfile
-    ├── requirements.txt
-    └── server.py                # MCP server com 7 tools
-```
+MIT
