@@ -136,14 +136,18 @@ class FileNode:
 
 
 class ASTParser:
-    def __init__(self, repo_path: str):
+    def __init__(self, repo_path: str, path_prefix: str = ""):
         self.repo_path = Path(repo_path)
+        self.path_prefix = path_prefix.strip("/")
 
     def parse_file(self, file_path: str) -> Optional[FileNode]:
         path = Path(file_path)
         rel_path = str(path.relative_to(self.repo_path))
         if self._should_skip_path(path):
             return None
+        indexed_path = (
+            f"{self.path_prefix}/{rel_path}" if self.path_prefix else rel_path
+        )
 
         try:
             source = path.read_text(encoding="utf-8")
@@ -153,25 +157,25 @@ class ASTParser:
 
         imports = self._extract_imports(tree)
         is_dag_file = self._is_dag_file(tree, imports)
-        business_hints = self._business_hints(rel_path, ast.get_docstring(tree), source)
+        business_hints = self._business_hints(indexed_path, ast.get_docstring(tree), source)
         source_excerpt = source[:4000]
 
         file_node = FileNode(
-            path=rel_path,
+            path=indexed_path,
             imports=imports,
             is_dag_file=is_dag_file,
         )
         file_node.module = ModuleNode(
-            id=f"{rel_path}::module",
-            path=rel_path,
+            id=f"{indexed_path}::module",
+            path=indexed_path,
             imports=imports,
             module_docstring=ast.get_docstring(tree),
             source_code=source_excerpt,
             business_hints=business_hints,
             is_dag_file=is_dag_file,
         )
-        file_node.classes = self._extract_classes(tree, source, rel_path)
-        file_node.functions = self._extract_functions(tree, source, rel_path)
+        file_node.classes = self._extract_classes(tree, source, indexed_path)
+        file_node.functions = self._extract_functions(tree, source, indexed_path)
         return file_node
 
     def parse_repo(self) -> list[FileNode]:

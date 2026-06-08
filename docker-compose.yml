@@ -2,6 +2,10 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: de-agent-ollama
+    environment:
+      - OLLAMA_NUM_PARALLEL=4
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_KEEP_ALIVE=30m
     volumes:
       - ollama_data:/root/.ollama
     ports:
@@ -37,7 +41,8 @@ services:
       ollama-init:
         condition: service_completed_successfully
     volumes:
-      - ${REPO_PATH:-/root/repositorios/dados-one-assistant/app}:/repo:ro
+      - ${CLAUDE_USAGE_PATH:-/home/vitor/repositorios/ClaudeUsage}:/repos/ClaudeUsage:ro
+      - ${AIRFLOW_DADOS_PATH:-/home/vitor/repositorios/airflow-dados}:/repos/airflow-dados:ro
       - ./.de-agent:/data
       - ./graph-ui:/app/ui:ro
     environment:
@@ -47,10 +52,20 @@ services:
       - ENABLE_BUSINESS_CLASSIFIER=true
       - CLASSIFIER_TIMEOUT_SECONDS=180
       - CLASSIFIER_MAX_PARALLEL=1
-      - EMBED_TIMEOUT_SECONDS=30
-      - EMBED_MAX_PARALLEL=50
-      - EMBED_BATCH_SIZE=100
-      - REPO_PATH=/repo
+      - EMBED_TIMEOUT_SECONDS=0
+      - EMBED_MAX_PARALLEL=5
+      - EMBED_BATCH_SIZE=10
+      - EMBED_MIN_BATCH_SIZE=1
+      - EMBED_DOCSTRING_LIMIT=500
+      - EMBED_IMPORT_LIMIT=12
+      - EMBED_INCLUDE_CODE_CHUNKS=true
+      - EMBED_INLINE_SOURCE_LIMIT=1200
+      - EMBED_CODE_CHUNK_LINES=40
+      - EMBED_CODE_CHUNK_OVERLAP=5
+      - EMBED_CODE_CHUNK_CHAR_LIMIT=2200
+      - ANONYMIZED_TELEMETRY=false
+      - REPOSITORIES=${REPOSITORIES:-ClaudeUsage=/repos/ClaudeUsage,airflow-dados=/repos/airflow-dados}
+      - AUTO_INDEX_ON_STARTUP=false
       - DATA_PATH=/data
       - PYTHONUNBUFFERED=1
     ports:
@@ -60,7 +75,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-      start_period: 60s
+      start_period: 15m
     restart: unless-stopped
 
   mcp:
@@ -72,9 +87,7 @@ services:
       graphrag:
         condition: service_healthy
     environment:
-      - GRAPHRAG_HOST=http://graphrag:8002
-    ports:
-      - "8001:8001"
+      - GRAPHRAG_HOST=http://graphrag:8000
     restart: unless-stopped
 
 volumes:

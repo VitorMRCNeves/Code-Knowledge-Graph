@@ -43,12 +43,14 @@ class GitDiffWatcher:
             return {"added": all_py, "modified": [], "deleted": []}
 
         if last_commit == current_commit:
-            # No commits since last index
-            log.info("No changes since last index")
-            return {"added": [], "modified": [], "deleted": []}
+            log.info("No new commits; checking working tree changes")
+            return self._working_tree_diff()
 
         log.info(f"Computing diff between {last_commit} and {current_commit}...")
-        return self._diff(last_commit, current_commit)
+        return self._merge_changes(
+            self._diff(last_commit, current_commit),
+            self._working_tree_diff(),
+        )
 
     def mark_indexed(self):
         """Call after successful indexing to save current commit."""
@@ -57,7 +59,7 @@ class GitDiffWatcher:
 
     def _get_current_commit(self) -> str:
         result = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            ["git", "-c", f"safe.directory={self.repo_path}", "rev-parse", "HEAD"],
             cwd=self.repo_path,
             capture_output=True,
             text=True,
@@ -75,7 +77,17 @@ class GitDiffWatcher:
 
     def _diff(self, from_commit: str, to_commit: str) -> dict[str, list[str]]:
         result = subprocess.run(
-            ["git", "diff", "--name-status", from_commit, to_commit, "--", "*.py"],
+            [
+                "git",
+                "-c",
+                f"safe.directory={self.repo_path}",
+                "diff",
+                "--name-status",
+                from_commit,
+                to_commit,
+                "--",
+                "*.py",
+            ],
             cwd=self.repo_path,
             capture_output=True,
             text=True,
@@ -106,10 +118,56 @@ class GitDiffWatcher:
 
         return {"added": added, "modified": modified, "deleted": deleted}
 
+    def _working_tree_diff(self) -> dict[str, list[str]]:
+        result = subprocess.run(
+            [
+                "git",
+                "-c",
+                f"safe.directory={self.repo_path}",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                "*.py",
+            ],
+            cwd=self.repo_path,
+            capture_output=True,
+            text=True,
+        )
+        added, modified, deleted = [], [], []
+        for line in result.stdout.splitlines():
+            if len(line) < 4:
+                continue
+            status = line[:2]
+            file_path = line[3:].split(" -> ")[-1]
+            if not file_path.endswith(".py"):
+                continue
+            if "D" in status:
+                deleted.append(file_path)
+            elif status == "??" or "A" in status:
+                added.append(file_path)
+            else:
+                modified.append(file_path)
+        return {"added": added, "modified": modified, "deleted": deleted}
+
+    @staticmethod
+    def _merge_changes(*changes: dict[str, list[str]]) -> dict[str, list[str]]:
+        final_status: dict[str, str] = {}
+        for change in changes:
+            for status, paths in change.items():
+                for path in paths:
+                    final_status[path] = status
+        return {
+            status: sorted(
+                path for path, path_status in final_status.items() if path_status == status
+            )
+            for status in ("added", "modified", "deleted")
+        }
+
     def _get_all_python_files(self) -> list[str]:
         log.info("Getting all Python files...")
         result = subprocess.run(
-            ["git", "ls-files", "*.py"],
+            ["git", "-c", f"safe.directory={self.repo_path}", "ls-files", "*.py"],
             cwd=self.repo_path,
             capture_output=True,
             text=True,

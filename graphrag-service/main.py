@@ -1,5 +1,6 @@
 import logging
 import os
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -17,70 +18,103 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger(__name__)
 
 REPO_PATH = os.getenv("REPO_PATH", "/repo")
+REPOSITORIES = os.getenv("REPOSITORIES", "")
 DATA_PATH = os.getenv("DATA_PATH", "/data")
 UI_PATH = Path("/app/ui")
+AUTO_INDEX_ON_STARTUP = os.getenv("AUTO_INDEX_ON_STARTUP", "true").lower() == "true"
 
-repo_path_obj = Path(REPO_PATH)
 data_path_obj = Path(DATA_PATH)
 
+def _configured_repositories() -> list[tuple[str, Path]]:
+    if not REPOSITORIES:
+        path = Path(REPO_PATH)
+        return [(path.name or "repo", path)]
+    repositories = []
+    for entry in REPOSITORIES.split(","):
+        name, separator, raw_path = entry.partition("=")
+        if not separator or not name.strip() or not raw_path.strip():
+            raise RuntimeError(
+                "REPOSITORIES must use comma-separated name=/absolute/path entries"
+            )
+        repositories.append((name.strip(), Path(raw_path.strip())))
+    return repositories
+
+
+repositories = _configured_repositories()
+
 log.info("Configuration:")
-log.info("  REPO_PATH: %s (exists: %s)", REPO_PATH, repo_path_obj.exists())
+for repo_name, repo_path in repositories:
+    log.info("  REPOSITORY %s: %s (exists: %s)", repo_name, repo_path, repo_path.exists())
 log.info("  DATA_PATH: %s (exists: %s)", DATA_PATH, data_path_obj.exists())
 
-if not repo_path_obj.exists():
-    raise RuntimeError(f"REPO_PATH does not exist: {REPO_PATH}")
-if not repo_path_obj.is_dir():
-    raise RuntimeError(f"REPO_PATH is not a directory: {REPO_PATH}")
+for repo_name, repo_path in repositories:
+    if not repo_path.exists() or not repo_path.is_dir():
+        raise RuntimeError(f"Repository {repo_name!r} is not a directory: {repo_path}")
 
-parser = ASTParser(REPO_PATH)
 graph = DependencyGraph(DATA_PATH)
 store = EmbeddingStore(DATA_PATH)
-watcher = GitDiffWatcher(REPO_PATH, DATA_PATH)
+repo_indexes = [
+    (
+        repo_name,
+        repo_path,
+        ASTParser(str(repo_path), path_prefix=repo_name),
+        GitDiffWatcher(str(repo_path), str(Path(DATA_PATH) / "repos" / repo_name)),
+    )
+    for repo_name, repo_path in repositories
+]
 
 
 def _reset_index_state():
     graph.reset()
     store.reset()
-    state_file = Path(DATA_PATH) / "state" / "last_commit.json"
-    if state_file.exists():
-        state_file.unlink()
+    repos_state = Path(DATA_PATH) / "repos"
+    if repos_state.exists():
+        shutil.rmtree(repos_state)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.info("Starting GraphRAG service")
-    if graph.requires_rebuild():
+    prefixes = tuple(f"{name}/" for name, _ in repositories)
+    has_legacy_paths = any(
+        node.get("node_type") == "module"
+        and not str(node.get("file_path", "")).startswith(prefixes)
+        for node in graph.get_indexable_nodes()
+    )
+    if graph.requires_rebuild() or has_legacy_paths:
         log.info("Persisted graph schema is outdated; forcing full rebuild")
         _reset_index_state()
-    await index_changes()
-    log.info("Indexing complete")
+    if AUTO_INDEX_ON_STARTUP:
+        await index_changes()
+        log.info("Indexing complete")
+    else:
+        log.info("AUTO_INDEX_ON_STARTUP=false; waiting for explicit /reindex")
     yield
 
 
 async def index_changes():
-    changes = watcher.get_changed_files()
-    added = changes["added"]
-    modified = changes["modified"]
-    deleted = changes["deleted"]
+    for repo_name, repo_path, parser, watcher in repo_indexes:
+        changes = watcher.get_changed_files()
+        added = changes["added"]
+        modified = changes["modified"]
+        deleted = [f"{repo_name}/{path}" for path in changes["deleted"]]
 
-    log.info(
-        "Changes detected: added=%s modified=%s deleted=%s",
-        len(added),
-        len(modified),
-        len(deleted),
-    )
+        log.info(
+            "Changes for %s: added=%s modified=%s deleted=%s",
+            repo_name,
+            len(added),
+            len(modified),
+            len(deleted),
+        )
 
-    if deleted:
-        graph.remove_files(deleted)
-        for file_path in deleted:
-            store.delete_by_file(file_path)
-        log.info("Removed %s deleted files from index", len(deleted))
+        if deleted:
+            graph.remove_files(deleted)
+            for file_path in deleted:
+                store.delete_by_file(file_path)
 
-    to_index = added + modified
-    if to_index:
         file_nodes = []
-        for rel_path in to_index:
-            node = parser.parse_file(str(Path(REPO_PATH) / rel_path))
+        for rel_path in added + modified:
+            node = parser.parse_file(str(repo_path / rel_path))
             if node:
                 file_nodes.append(node)
 
@@ -93,11 +127,13 @@ async def index_changes():
                 if node.get("file_path") in changed_paths
             ]
             if changed_nodes:
+                for file_path in changed_paths:
+                    store.delete_by_file(file_path)
                 await store.upsert_nodes_async(changed_nodes)
 
-        log.info("Indexed %s files", len(file_nodes))
+        log.info("Indexed %s files from %s", len(file_nodes), repo_name)
+        watcher.mark_indexed()
 
-    watcher.mark_indexed()
     log.info("Graph stats: %s", graph.stats())
 
 
@@ -155,7 +191,8 @@ def search(req: SearchRequest):
     )
     enriched = []
     for result in results:
-        graph_data = graph.get_node(result["id"])
+        parent_id = result.get("metadata", {}).get("parent_id")
+        graph_data = graph.get_node(parent_id or result["id"])
         enriched.append({**result, "graph": graph_data})
     return {"results": enriched}
 
