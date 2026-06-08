@@ -1,5 +1,6 @@
 # Data directory
 .de-agent/
+.env
 
 # Python
 __pycache__/

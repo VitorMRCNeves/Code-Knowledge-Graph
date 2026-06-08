@@ -204,8 +204,11 @@ def _format_search(result: dict) -> str:
             lines.append(f"    Business summary: {metadata.get('business_summary')}")
         if metadata.get("business_keywords"):
             lines.append(f"    Keywords: {metadata.get('business_keywords')}")
-        if graph.get("source_code"):
-            lines.append(f"    Code:\n{_indent(graph['source_code'][:500])}")
+        if graph.get("docstring"):
+            lines.append(f"    Docstring: {graph['docstring'][:240]}")
+        lines.append(
+            f"    Lines: {graph.get('lineno', '?')}-{graph.get('end_lineno', '?')}"
+        )
         lines.append("")
     return "\n".join(lines) if lines else "No results found."
 

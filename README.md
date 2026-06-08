@@ -99,6 +99,17 @@ Given a file path, the engine traverses the call graph (depth 5) to find every s
 | `get_graph_stats` | Repository index overview |
 | `reindex` | Force re-indexing |
 
+### Token-efficient navigation
+
+Use `search_codebase`, `get_function_context`, and `get_impact_analysis` before
+wide `grep`/`rg` searches or large file reads. Search results intentionally
+return symbol locations and short docstrings instead of source snippets; the
+agent can then read only the exact lines it needs.
+
+This does not replace literal search. Use `rg` to confirm exact references and
+read the final source range before editing. The index also checks uncommitted
+Python changes on startup, so local work is not silently omitted.
+
 ### Graph Explorer UI
 
 Served at `http://localhost:8002/ui` — an interactive force-directed graph with:
